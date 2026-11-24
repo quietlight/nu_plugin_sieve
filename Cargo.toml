@@ -1,0 +1,17 @@
+[package]
+name = "nu_plugin_sieve"
+version = "0.1.0"
+edition = "2024"
+description = "Nushell plugin: ranked code search (BM25F), top files with their best-matching lines"
+license = "MIT"
+repository = "https://github.com/quietlight/nu_plugin_sieve"
+keywords = ["nushell", "plugin", "search", "bm25"]
+publish = false
+
+[dependencies]
+# None yet: the ranking core is plain Rust. The plugin step adds nu-plugin /
+# nu-protocol (locked to nu's minor version, 0.117.x) and `ignore` (ripgrep's
+# gitignore-aware directory walker).
+
+[profile.release]
+strip = true
