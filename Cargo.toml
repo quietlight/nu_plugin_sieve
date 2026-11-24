@@ -9,9 +9,16 @@ keywords = ["nushell", "plugin", "search", "bm25"]
 publish = false
 
 [dependencies]
-# None yet: the ranking core is plain Rust. The plugin step adds nu-plugin /
-# nu-protocol (locked to nu's minor version, 0.117.x) and `ignore` (ripgrep's
-# gitignore-aware directory walker).
+# ripgrep's directory walker: .gitignore/.ignore rules, hidden-file skipping.
+ignore = "0.4"
+# The plugin protocol is locked to nu's minor version: these must match the
+# nu that loads the plugin (0.117.x here). Bump both after a nushell upgrade.
+nu-plugin = "0.117.0"
+nu-protocol = { version = "0.117.0", features = ["plugin"] }
+
+[dev-dependencies]
+# Runs the plugin's commands in an in-process nu engine.
+nu-plugin-test-support = "0.117.0"
 
 [profile.release]
 strip = true
