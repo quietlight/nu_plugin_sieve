@@ -201,8 +201,11 @@ impl SimplePluginCommand for Sieve {
         };
         let hits = search(&root, &query, &opts)
             .map_err(|msg| LabeledError::new(msg).with_label("sieve", span))?;
+        let with_lines = opts.lines > 0;
         Ok(Value::list(
-            hits.iter().map(|h| hit_value(h, span)).collect(),
+            hits.iter()
+                .map(|h| hit_value(h, with_lines, span))
+                .collect(),
             span,
         ))
     }
@@ -226,25 +229,27 @@ fn bounded(
     Ok(n as usize)
 }
 
-fn hit_value(hit: &Hit, span: Span) -> Value {
-    let lines = hit
-        .lines
-        .iter()
-        .map(|l| {
-            Value::string(
-                format!("{}: {}", l.number, clip(&l.text, MAX_LINE_CHARS)),
-                span,
-            )
-        })
-        .collect();
-    Value::record(
-        record! {
-            "path" => Value::string(&hit.path, span),
-            "score" => Value::float((hit.score * 100.0).round() / 100.0, span),
-            "lines" => Value::list(lines, span),
-        },
-        span,
-    )
+/// A hit as a nu record: `{path, score, lines}`, or `{path, score}` when no
+/// lines were asked for (`-l 0`), so an empty column costs no tokens.
+fn hit_value(hit: &Hit, with_lines: bool, span: Span) -> Value {
+    let mut rec = record! {
+        "path" => Value::string(&hit.path, span),
+        "score" => Value::float((hit.score * 100.0).round() / 100.0, span),
+    };
+    if with_lines {
+        let lines = hit
+            .lines
+            .iter()
+            .map(|l| {
+                Value::string(
+                    format!("{}: {}", l.number, clip(&l.text, MAX_LINE_CHARS)),
+                    span,
+                )
+            })
+            .collect();
+        rec.push("lines", Value::list(lines, span));
+    }
+    Value::record(rec, span)
 }
 
 /// `text` cut to at most `max` characters, ending in `…` if cut.

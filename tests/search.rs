@@ -150,6 +150,15 @@ fn sieve_command_returns_a_table() {
 }
 
 #[test]
+fn sieve_command_without_lines_has_no_lines_column() {
+    let t = haystack("nolines");
+    let v = nu(&format!("sieve needle '{}' -l 0", t.path().display())).unwrap();
+    let row = v.as_list().unwrap()[0].as_record().unwrap().clone();
+    let cols: Vec<&str> = row.columns().map(String::as_str).collect();
+    assert_eq!(cols, ["path", "score"]);
+}
+
+#[test]
 fn sieve_command_rejects_out_of_range_flags() {
     let t = haystack("flags");
     let err = nu(&format!("sieve needle '{}' -n 0", t.path().display())).unwrap_err();

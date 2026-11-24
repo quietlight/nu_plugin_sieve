@@ -78,6 +78,45 @@ fn camel_case_identifier_found_by_words() {
 }
 
 #[test]
+fn stemming_joins_word_families() {
+    let docs = [
+        doc(
+            "lib/gate.ml",
+            "let deny reason = Deny reason (* denied: repeated *)",
+        ),
+        doc("lib/other.ml", "let allow = ()"),
+    ];
+    let hits = rank("denies", &docs, &Params::default(), 10, 1);
+    assert_eq!(paths(&hits), ["lib/gate.ml"]);
+}
+
+#[test]
+fn tests_rank_below_the_code_they_test() {
+    // the test mentions the words more often, but it is a test
+    let docs = [
+        doc(
+            "test/test_limit.ml",
+            "let test_context_limit () = check context_limit context_limit",
+        ),
+        doc("lib/agent.ml", "let over_context_limit h = usage h > limit"),
+    ];
+    let hits = rank("context limit", &docs, &Params::default(), 10, 1);
+    assert_eq!(paths(&hits), ["lib/agent.ml", "test/test_limit.ml"]);
+    // without the demotion the test would win
+    let even = Params {
+        test_weight: 1.0,
+        ..Params::default()
+    };
+    assert_eq!(
+        rank("context limit", &docs, &even, 10, 1)[0].path,
+        "test/test_limit.ml"
+    );
+    // ... and it does when the query asks for tests
+    let hits = rank("context limit tests", &docs, &Params::default(), 10, 1);
+    assert_eq!(hits[0].path, "test/test_limit.ml");
+}
+
+#[test]
 fn nothing_matches_or_empty_query_gives_nothing() {
     let docs = [doc("a.rs", "hello world")];
     assert!(rank("absent", &docs, &Params::default(), 10, 3).is_empty());

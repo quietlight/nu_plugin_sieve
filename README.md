@@ -24,14 +24,29 @@ On op's own repo (lib, bin, test, docs and skills), four questions' output:
 
 The last row shows why "all words on one line" is no substitute for ranking:
 it stays small by dropping files whose words are spread over several lines.
-A search takes about 20 ms. These are sizes, not relevance. Relevance needs
-an eval on real agent questions.
+A search takes about 20 ms.
+
+For relevance, `eval/op.nu` asks 16 questions about op's source, each with
+the module that answers it, and records where that file lands:
+
+| method | right file 1st | right file in top 5 |
+|---|---|---|
+| rg, files sorted by number of matches | 2 | 7 |
+| rg, files sorted by distinct query words | 11 | 14 |
+| sieve | 16 | 16 |
+
+Treat this as a smoke test. The same person wrote the questions and the
+answers, and the stemming and test demotion were added after seeing it,
+when sieve scored 15 and 16. A fair eval needs questions from real agent
+sessions.
 
 ## How it ranks
 
 - **Tokens that suit code.** An identifier yields itself and its parts:
   `readConfigURL` → `readconfigurl read config url`, so word queries find
-  compound names and exact names still score highest.
+  compound names and exact names still score highest. Words are lightly
+  stemmed, so `denies`, `denied` and `deny` match, and so do `truncate`,
+  `truncated` and `truncation`.
 - **BM25.** Rare terms count more than common ones, short files more than
   long ones, and repeated matches have diminishing returns.
 - **BM25F boosts.** A match in the file path or in a definition's name
@@ -39,8 +54,12 @@ an eval on real agent questions.
   Sourcegraph's [Keeping it boring (and relevant) with
   BM25F](https://sourcegraph.com/blog/keeping-it-boring-and-relevant-with-bm25f).
   Definitions are found with a simple keyword rule, not a parser.
+- **Tests rank below code.** Files under `test/`, `tests/` or `spec/`, or
+  named `test_*`, `*_test` or `*.test.*`, count half, unless the query
+  mentions tests.
 - **Two levels.** Files are ranked first, then the lines inside each top
-  file are scored the same way to choose which lines to show.
+  file are scored the same way, with less weight on line length, to choose
+  which lines to show. Lines under half the best line's score are left out.
 - **No index.** Every call walks the tree, so results are never stale.
 
 ## A narrow capability

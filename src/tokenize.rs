@@ -8,9 +8,14 @@
 //!
 //! The whole token keeps exact-identifier queries sharp (it is rarer, so BM25
 //! weighs it higher); the parts let word queries find it.
+//!
+//! Every token is then lightly stemmed (`stem`), so `truncate`, `truncated`
+//! and `truncation` all become `truncat`. Stems are only compared, never
+//! shown.
 
-/// Lowercase search tokens of `text`: every identifier, plus its parts when it
-/// is compound. One-character parts are dropped (the `a` of `aValue`).
+/// Lowercase, stemmed search tokens of `text`: every identifier, plus its
+/// parts when it is compound. One-character parts are dropped (the `a` of
+/// `aValue`).
 pub fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for word in words(text) {
@@ -28,14 +33,83 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn push_word(word: &str, out: &mut Vec<String>) {
-    out.push(word.to_lowercase());
+    out.push(stem(&word.to_lowercase()));
     let parts = split_identifier(word);
     if parts.len() > 1 {
         for part in parts {
             if part.chars().count() > 1 {
-                out.push(part.to_lowercase());
+                out.push(stem(&part.to_lowercase()));
             }
         }
+    }
+}
+
+/// A light English stemmer for inflections, in the spirit of Porter's first
+/// steps but much smaller. It maps word families to one stem:
+///
+/// - plurals: `classes` → `class`, `denies` → `deny`, `files` → `file`
+/// - endings: `denied` → `deny`, `matching`/`matched` → `match`,
+///   `truncation` → `truncat`, `running` → `run`
+/// - a final `e`: `file` → `fil`, `truncate` → `truncat`, so the bare word
+///   meets its inflections
+///
+/// It leaves alone short words (≤ 3 letters) and anything that is not plain
+/// lowercase ASCII letters (`bm25`, `count_files`), and it does not join
+/// derived words (`denial` stays apart from `deny`). Over-stemming is mostly
+/// harmless here: query and code are stemmed alike, and lines are shown as
+/// written.
+pub fn stem(word: &str) -> String {
+    if word.len() <= 3 || !word.bytes().all(|b| b.is_ascii_lowercase()) {
+        return word.to_string();
+    }
+    let mut w = word.to_string();
+
+    // 1. plurals
+    if let Some(base) = w.strip_suffix("sses") {
+        w = format!("{base}ss");
+    } else if let Some(base) = w.strip_suffix("ies").filter(|b| b.len() >= 2) {
+        w = format!("{base}y");
+    } else if let Some(base) = w.strip_suffix('s')
+        && base.len() >= 3
+        && !base.ends_with(['s', 'u', 'i'])
+    {
+        // not `class`, `status`, `analysis`
+        w = base.to_string();
+    }
+
+    // 2. verb and noun endings: (suffix, replacement, shortest stem left)
+    let endings = [
+        ("ied", "y", 2),
+        ("ing", "", 3),
+        ("ion", "", 4),
+        ("ed", "", 3),
+    ];
+    for (suffix, replacement, min_stem) in endings {
+        if let Some(base) = w.strip_suffix(suffix) {
+            if base.len() >= min_stem {
+                w = format!("{base}{replacement}");
+                if replacement.is_empty() {
+                    undouble(&mut w); // running → runn → run
+                }
+            }
+            break;
+        }
+    }
+
+    // 3. a final e
+    if w.len() > 3 && w.ends_with('e') {
+        w.pop();
+    }
+    w
+}
+
+/// Drop one of a doubled final consonant, except `l`, `s`, `z` (`fill`,
+/// `pass`, `buzz` keep theirs).
+fn undouble(w: &mut String) {
+    let b = w.as_bytes();
+    let n = b.len();
+    if n >= 2 && b[n - 1] == b[n - 2] && !b"aeioulsz".contains(&b[n - 1]) {
+        w.pop();
     }
 }
 
@@ -169,7 +243,8 @@ mod tests {
 
     #[test]
     fn snake_case_yields_whole_and_parts() {
-        assert_eq!(tokens("count_files"), ["count_files", "count", "files"]);
+        // the whole identifier is not stemmed (it has `_`); its parts are
+        assert_eq!(tokens("count_files"), ["count_files", "count", "fil"]);
     }
 
     #[test]
@@ -182,12 +257,57 @@ mod tests {
     #[test]
     fn outer_underscores_and_single_letter_parts_drop() {
         assert_eq!(tokens("__init__"), ["init"]);
-        assert_eq!(tokens("aValue"), ["avalue", "value"]);
+        assert_eq!(tokens("aValue"), ["avalu", "valu"]);
     }
 
     #[test]
     fn hyphenated_nu_names_split_into_words() {
-        assert_eq!(tokens("count-files"), ["count", "files"]);
+        assert_eq!(tokens("count-files"), ["count", "fil"]);
+    }
+
+    #[test]
+    fn word_families_share_a_stem() {
+        let families: &[&[&str]] = &[
+            &[
+                "truncate",
+                "truncated",
+                "truncates",
+                "truncating",
+                "truncation",
+            ],
+            &["deny", "denies", "denied"],
+            &["match", "matches", "matched", "matching"],
+            &["file", "files", "filed"],
+            &["run", "runs", "running"],
+            &["session", "sessions"],
+            &["class", "classes"],
+            &["type", "types", "typed"],
+            &["name", "names", "named", "naming"],
+            &["stop", "stops", "stopped", "stopping"],
+        ];
+        for family in families {
+            let stems: Vec<String> = family.iter().map(|w| stem(w)).collect();
+            assert!(
+                stems.iter().all(|s| s == &stems[0]),
+                "{family:?} → {stems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stemming_leaves_some_words_alone() {
+        for w in [
+            "str",
+            "bm25",
+            "count_files",
+            "status",
+            "analysis",
+            "pass",
+            "thing",
+            "bring",
+        ] {
+            assert_eq!(stem(w), w, "{w}");
+        }
     }
 
     #[test]

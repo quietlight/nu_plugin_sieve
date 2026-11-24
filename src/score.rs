@@ -26,8 +26,20 @@ use crate::tokenize::{symbols, tokens};
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
     pub k1: f64,
+    /// Length normalisation for files.
     pub b: f64,
+    /// Weight of a match in the path or a definition's name.
     pub boost: f64,
+    /// Length normalisation for lines. Lower than `b`: with the full `b`, a
+    /// two-word line like `registry. *)` beats a line naming every query term
+    /// just by being short.
+    pub line_b: f64,
+    /// Lines scoring under this fraction of their file's best line are not
+    /// shown, so a file with one strong line does not pad out with weak ones.
+    pub line_floor: f64,
+    /// Score multiplier for test files (see `ranking::is_test_path`), unless
+    /// the query is about tests.
+    pub test_weight: f64,
 }
 
 impl Default for Params {
@@ -36,6 +48,9 @@ impl Default for Params {
             k1: 1.2,
             b: 0.75,
             boost: 5.0,
+            line_b: 0.3,
+            line_floor: 0.5,
+            test_weight: 0.5,
         }
     }
 }
@@ -193,9 +208,10 @@ pub fn bm25(c: &Counts, idf: &[f64], avg_len: f64, params: &Params) -> f64 {
 }
 
 /// The `n` best-scoring lines of `text` as `(line number from 1, score)`,
-/// best first (ties: earlier line first). Lines without a query term are
-/// skipped. `idf` comes from the file-level corpus; the average length is
-/// over this file's non-blank lines.
+/// best first (ties: earlier line first). Lines without a query term, or
+/// scoring under `line_floor` × the best line, are skipped. `idf` comes from
+/// the file-level corpus; lengths are normalised with `line_b` against this
+/// file's average non-blank line.
 pub fn best_lines(
     query: &Query,
     text: &str,
@@ -209,13 +225,21 @@ pub fn best_lines(
         return Vec::new();
     }
     let avg = nonblank.iter().sum::<f64>() / nonblank.len() as f64;
+    // the same knobs, but lines get the gentler length normalisation
+    let line_params = Params {
+        b: params.line_b,
+        ..*params
+    };
     let mut scored: Vec<(usize, f64)> = counts
         .iter()
         .enumerate()
         .filter(|(_, c)| c.matched())
-        .map(|(i, c)| (i + 1, bm25(c, idf, avg, params)))
+        .map(|(i, c)| (i + 1, bm25(c, idf, avg, &line_params)))
         .collect();
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    if let Some(&(_, best)) = scored.first() {
+        scored.retain(|&(_, s)| s >= params.line_floor * best);
+    }
     scored.truncate(n);
     scored
 }
@@ -228,6 +252,9 @@ mod tests {
         k1: 1.2,
         b: 0.75,
         boost: 5.0,
+        line_b: 0.3,
+        line_floor: 0.5,
+        test_weight: 0.5,
     };
 
     fn close(a: f64, b: f64) -> bool {
@@ -339,6 +366,28 @@ mod tests {
         let lines = best_lines(&q, text, &[1.0, 1.0], &P, 2);
         assert_eq!(lines[0].0, 3);
         assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn weak_lines_fall_under_the_floor() {
+        let q = Query::new("alpha beta gamma");
+        let text = "fn alpha_beta_gamma() {\n    // gamma, and some other words to pad this out\n}";
+        let lines = best_lines(&q, text, &[1.0, 1.0, 1.0], &P, 3);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].0, 1);
+    }
+
+    #[test]
+    fn a_short_line_does_not_win_by_brevity_alone() {
+        // "registry. *)" has one term in one word; line 1 has both terms
+        let q = Query::new("plugin registry");
+        let text =
+            "commands from the registry via plugin list, without running plugins\nregistry. *)";
+        let lines = best_lines(&q, text, &[1.0, 2.0], &P, 2);
+        assert_eq!(lines[0].0, 1);
+        // with the file-level b, brevity wins
+        let full_b = Params { line_b: P.b, ..P };
+        assert_eq!(best_lines(&q, text, &[1.0, 2.0], &full_b, 2)[0].0, 2);
     }
 
     #[test]

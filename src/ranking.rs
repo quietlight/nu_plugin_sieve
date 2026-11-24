@@ -42,8 +42,9 @@ impl Ranker {
         }
     }
 
-    /// Score the matching files and keep the best `top`. Equal scores keep
-    /// the order files were added in (`sort_by` is stable).
+    /// Score the matching files and keep the best `top`. Test files count
+    /// `test_weight` as much, unless the query is about tests. Equal scores
+    /// keep the order files were added in (`sort_by` is stable).
     pub fn finish(self, top: usize) -> Ranked {
         let Ranker {
             query,
@@ -53,10 +54,14 @@ impl Ranker {
         } = self;
         let idf = corpus.idf();
         let avg = corpus.avg_len();
+        let about_tests = query.terms.iter().any(|t| t == "test" || t == "spec");
         let mut files: Vec<(String, f64)> = matched
             .into_iter()
             .map(|(path, counts)| {
-                let score = bm25(&counts, &idf, avg, &params);
+                let mut score = bm25(&counts, &idf, avg, &params);
+                if !about_tests && is_test_path(&path) {
+                    score *= params.test_weight;
+                }
                 (path, score)
             })
             .collect();
@@ -69,6 +74,35 @@ impl Ranker {
             files,
         }
     }
+}
+
+/// Whether `path` (relative, `/`-separated) looks like a test: under a
+/// `test`/`tests`/`spec`/`__tests__`/`testdata`/`fixtures` directory, or named
+/// `test_*`, `*_test`, `*_spec`, `*.test.*`, `*.spec.*`.
+///
+/// Tests repeat the words of the code they test, often more densely, so
+/// without this a question about the code finds its tests first. Sourcegraph
+/// down-ranks them the same way ("file category" signals).
+pub fn is_test_path(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').collect();
+    let file = parts.pop().unwrap_or("");
+    const DIRS: &[&str] = &[
+        "test",
+        "tests",
+        "spec",
+        "specs",
+        "__tests__",
+        "testdata",
+        "fixtures",
+    ];
+    let stem = file.split('.').next().unwrap_or("");
+    parts.iter().any(|d| DIRS.contains(d))
+        || stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem.ends_with("_spec")
+        || file.contains(".test.")
+        || file.contains(".spec.")
 }
 
 /// Pass two: the top files, and what is needed to score their lines.
@@ -144,4 +178,34 @@ pub fn rank(query: &str, docs: &[Doc], params: &Params, top: usize, lines: usize
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_paths_are_recognised() {
+        for p in [
+            "test/test_gate.ml",
+            "tests/search.rs",
+            "pkg/walk_test.go",
+            "test_util.py",
+            "src/__tests__/app.js",
+            "web/app.test.ts",
+            "spec/models/user_spec.rb",
+            "test/expect/expect_run_json.ml",
+        ] {
+            assert!(is_test_path(p), "{p}");
+        }
+        for p in [
+            "src/lib.rs",
+            "lib/gate.ml",
+            "latest.md",
+            "contest/main.rs",
+            "testing.md",
+        ] {
+            assert!(!is_test_path(p), "{p}");
+        }
+    }
 }
