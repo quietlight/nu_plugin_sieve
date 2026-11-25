@@ -66,12 +66,14 @@ impl Ranker {
             })
             .collect();
         files.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let matched = files.len();
         files.truncate(top);
         Ranked {
             query,
             params,
             idf,
             files,
+            matched,
         }
     }
 }
@@ -112,6 +114,8 @@ pub struct Ranked {
     idf: Vec<f64>,
     /// `(path, score)`, best first.
     pub files: Vec<(String, f64)>,
+    /// How many files matched any query term, before the cut to `top`.
+    pub matched: usize,
 }
 
 impl Ranked {

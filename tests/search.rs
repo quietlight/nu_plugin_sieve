@@ -70,6 +70,8 @@ fn finds_only_what_it_may_read() {
         },
     )
     .unwrap();
+    assert_eq!(hits.matched, 2);
+    let hits = hits.hits;
     assert_eq!(paths(&hits), ["src/needle.rs", "notes.md"]);
     assert_eq!(hits[0].lines[0].text, "pub fn find_needle() {}");
     assert_eq!(hits[0].lines[0].number, 1);
@@ -118,6 +120,7 @@ fn symlinks_are_not_followed_out_of_the_root() {
     assert!(
         search(t.path(), "needle", &Options::default())
             .unwrap()
+            .hits
             .is_empty()
     );
 }
@@ -163,4 +166,6 @@ fn sieve_command_rejects_out_of_range_flags() {
     let t = haystack("flags");
     let err = nu(&format!("sieve needle '{}' -n 0", t.path().display())).unwrap_err();
     assert!(err.contains("--top must be 1-50"), "{err}");
+    let err = nu(&format!("sieve needle '{}' -n 51", t.path().display())).unwrap_err();
+    assert!(err.contains("narrow the query or search a subdirectory"), "{err}");
 }

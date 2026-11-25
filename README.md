@@ -13,6 +13,20 @@ An agent searching with grep gets every matching line in file order and pays
 for each one in tokens. `sieve` returns the few files most likely to answer,
 ranked by BM25F, each with its best-matching lines.
 
+Each call also writes one line to stderr saying how much was left unshown, so
+an agent can stop or ask for more instead of re-searching by other means:
+
+```
+sieve: 5 of 2195 files matched; 1st scores 18.3, 5th scores 12.2; -n 50 for more
+sieve: 2 of 2 files matched
+```
+
+The table stays plain for pipelines; op's nu tool returns stdout and stderr
+together, so the agent sees the line. "Matched" means the file contains any
+query word, so for a prose query the count is large and the fall in score
+from 1st to last is the more useful signal. `-n` above 50 is an error that
+says to narrow the query or search a subdirectory.
+
 On op's own repo (lib, bin, test, docs and skills), four questions' output:
 
 | query | grep, any word | grep, all words on one line | sieve (5 files × 2 lines) |

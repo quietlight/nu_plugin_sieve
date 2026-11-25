@@ -52,9 +52,61 @@ impl Default for Options {
     }
 }
 
+/// The result of a search: the top files and how many matched in all.
+#[derive(Debug, Clone)]
+pub struct Found {
+    /// The best files, best first.
+    pub hits: Vec<Hit>,
+    /// Files that matched any query term, shown or not.
+    pub matched: usize,
+}
+
+impl Found {
+    /// One line telling an agent how much it has seen, so it can stop or ask
+    /// for more (`max_top` is the most `-n` allows):
+    ///
+    /// `5 of 1752 files matched; 1st scores 18.3, 5th scores 6.0; -n 50 for more`
+    ///
+    /// `None` when nothing matched: the empty table says so.
+    pub fn note(&self, max_top: usize) -> Option<String> {
+        let (shown, matched) = (self.hits.len(), self.matched);
+        if matched == 0 {
+            return None;
+        }
+        let mut note = format!("{shown} of {matched} files matched");
+        if shown < matched {
+            let first = self.hits[0].score;
+            let last = self.hits[shown - 1].score;
+            if shown == 1 {
+                note += &format!("; 1st scores {first:.1}");
+            } else {
+                note += &format!("; 1st scores {first:.1}, {} scores {last:.1}", ordinal(shown));
+            }
+            if shown < max_top {
+                note += &format!("; -n {} for more", matched.min(max_top));
+            } else {
+                note += &format!("; {max_top} is the most per call, so narrow the query or search a subdirectory");
+            }
+        }
+        Some(note)
+    }
+}
+
+/// `1st`, `2nd`, `3rd`, `4th`, … `11th`, `21st`.
+fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
 /// Search the files under `root` for `query`: the best `opts.top` files, each
 /// with up to `opts.lines` best lines. Errors are messages for the caller.
-pub fn search(root: &Path, query: &str, opts: &Options) -> Result<Vec<Hit>, String> {
+pub fn search(root: &Path, query: &str, opts: &Options) -> Result<Found, String> {
     let root = walk::check_root(root)?;
     let mut ranker = Ranker::new(query, opts.params)
         .ok_or_else(|| format!("no searchable words in query {query:?}"))?;
@@ -73,7 +125,7 @@ pub fn search(root: &Path, query: &str, opts: &Options) -> Result<Vec<Hit>, Stri
         }
     }
     let ranked = ranker.finish(opts.top);
-    Ok(ranked
+    let hits = ranked
         .files
         .iter()
         .map(|(rel, score)| {
@@ -85,7 +137,11 @@ pub fn search(root: &Path, query: &str, opts: &Options) -> Result<Vec<Hit>, Stri
                 lines: ranked.lines(&text, opts.lines),
             }
         })
-        .collect())
+        .collect();
+    Ok(Found {
+        hits,
+        matched: ranked.matched,
+    })
 }
 
 // ── the nu plugin ───────────────────────────────────────────────────────────
@@ -199,11 +255,18 @@ impl SimplePluginCommand for Sieve {
             Some(p) => Path::new(&engine.get_current_dir()?).join(p),
             None => engine.get_current_dir()?.into(),
         };
-        let hits = search(&root, &query, &opts)
+        let found = search(&root, &query, &opts)
             .map_err(|msg| LabeledError::new(msg).with_label("sieve", span))?;
+        // On stderr, so the result stays a plain table for pipelines while an
+        // agent (whose tool returns stdout and stderr together) still sees it.
+        if let Some(note) = found.note(MAX_TOP as usize) {
+            eprintln!("sieve: {note}");
+        }
         let with_lines = opts.lines > 0;
         Ok(Value::list(
-            hits.iter()
+            found
+                .hits
+                .iter()
                 .map(|h| hit_value(h, with_lines, span))
                 .collect(),
             span,
@@ -221,10 +284,11 @@ fn bounded(
 ) -> Result<usize, LabeledError> {
     let n: i64 = call.get_flag(flag)?.unwrap_or(default);
     if !(lo..=hi).contains(&n) {
-        return Err(
-            LabeledError::new(format!("--{flag} must be {lo}-{hi}, got {n}"))
-                .with_label("out of range", call.head),
-        );
+        let mut msg = format!("--{flag} must be {lo}-{hi}, got {n}");
+        if flag == "top" && n > hi {
+            msg += "; to see past the top 50, narrow the query or search a subdirectory";
+        }
+        return Err(LabeledError::new(msg).with_label("out of range", call.head));
     }
     Ok(n as usize)
 }
@@ -263,6 +327,46 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn found(scores: &[f64], matched: usize) -> Found {
+        let hits = scores
+            .iter()
+            .map(|&score| Hit {
+                path: "f".into(),
+                score,
+                lines: vec![],
+            })
+            .collect();
+        Found { hits, matched }
+    }
+
+    #[test]
+    fn note_says_how_much_was_seen() {
+        assert_eq!(found(&[], 0).note(50), None);
+        assert_eq!(found(&[9.0, 4.0, 1.0], 3).note(50).unwrap(), "3 of 3 files matched");
+        assert_eq!(
+            found(&[18.34, 9.0, 8.0, 7.0, 6.04], 1752).note(50).unwrap(),
+            "5 of 1752 files matched; 1st scores 18.3, 5th scores 6.0; -n 50 for more"
+        );
+        assert_eq!(
+            found(&[18.34, 6.04], 12).note(50).unwrap(),
+            "2 of 12 files matched; 1st scores 18.3, 2nd scores 6.0; -n 12 for more"
+        );
+        assert_eq!(
+            found(&[5.0], 4).note(50).unwrap(),
+            "1 of 4 files matched; 1st scores 5.0; -n 4 for more"
+        );
+        assert_eq!(
+            found(&[5.0, 4.0], 9).note(2).unwrap(),
+            "2 of 9 files matched; 1st scores 5.0, 2nd scores 4.0; 2 is the most per call, so narrow the query or search a subdirectory"
+        );
+    }
+
+    #[test]
+    fn ordinals() {
+        let got: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 50].map(ordinal).into();
+        assert_eq!(got, ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "50th"]);
+    }
 
     #[test]
     fn clip_cuts_on_char_boundaries() {

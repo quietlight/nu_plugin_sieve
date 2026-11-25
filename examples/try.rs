@@ -18,12 +18,15 @@ fn main() {
     };
     let start = Instant::now();
     match search(root.as_ref(), query, &opts) {
-        Ok(hits) => {
-            for h in &hits {
+        Ok(found) => {
+            for h in &found.hits {
                 println!("{:6.2}  {}", h.score, h.path);
                 for l in &h.lines {
                     println!("        {}: {}", l.number, l.text);
                 }
+            }
+            if let Some(note) = found.note(50) {
+                eprintln!("{note}");
             }
             eprintln!("({} ms)", start.elapsed().as_millis());
         }
