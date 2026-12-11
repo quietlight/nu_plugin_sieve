@@ -1567,6 +1567,7 @@ dependencies = [
  "nu-plugin",
  "nu-plugin-test-support",
  "nu-protocol",
+ "rayon",
 ]
 
 [[package]]

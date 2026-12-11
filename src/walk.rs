@@ -12,10 +12,18 @@
 //! - symlinks are not followed, so the walk stays under the root;
 //! - files over a size cap, binary files and non-UTF-8 files are skipped,
 //!   and the walk stops at a file-count cap.
+//!
+//! What it skips for relevance rather than safety (data files, `--type`,
+//! `--exclude`, `.sieveignore`) is decided here too, so skipped files are
+//! never read.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use ignore::WalkBuilder;
+use ignore::overrides::OverrideBuilder;
+
+use crate::format::{Types, extension};
 
 /// Caps on how much one search reads.
 #[derive(Debug, Clone, Copy)]
@@ -40,21 +48,34 @@ pub struct File {
     pub abs: PathBuf,
 }
 
-/// The files found, and whether the walk stopped at `max_files`.
+/// The files found, whether the walk stopped at `max_files`, and how many
+/// data files of each kind (extension, or lockfile name) a default search
+/// passed over.
 #[derive(Debug)]
 pub struct Walk {
     pub files: Vec<File>,
     pub truncated: bool,
+    pub skipped: BTreeMap<String, usize>,
 }
 
 /// Resolve `root` (following symlinks once, here) and refuse protected
-/// places.
+/// places. The root may be a directory or one file.
 pub fn check_root(root: &Path) -> Result<PathBuf, String> {
     let canon = root
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", root.display()))?;
-    if !canon.is_dir() {
-        return Err(format!("not a directory: {}", canon.display()));
+    if !canon.is_dir() && !canon.is_file() {
+        return Err(format!("not a directory or file: {}", canon.display()));
+    }
+    if canon.is_file()
+        && canon
+            .file_name()
+            .is_some_and(|n| is_sensitive_name(&n.to_string_lossy()))
+    {
+        return Err(format!(
+            "refusing to search a key-like file: {}",
+            canon.display()
+        ));
     }
     for c in canon.components() {
         if let Component::Normal(name) = c
@@ -89,9 +110,45 @@ pub fn is_sensitive_name(name: &str) -> bool {
         || name.contains("terraform.tfstate")
 }
 
+/// What to walk past, besides what is always skipped.
+#[derive(Debug, Clone, Default)]
+pub struct Filter {
+    /// Which file types to search (`--type`).
+    pub types: Types,
+    /// Gitignore-style globs to skip (`--exclude`): `attic`, `*.sql`,
+    /// `exp1*/`.
+    pub exclude: Vec<String>,
+}
+
 /// Walk `root` (already checked by `check_root`) in file-name order, so
-/// results are stable from run to run.
-pub fn files(root: &Path, limits: &Limits) -> Walk {
+/// results are stable from run to run. A file root is the only file.
+///
+/// Besides `.gitignore`, `.ignore` and git's excludes, a `.sieveignore` file
+/// (same syntax) in any directory is honoured: a place to list a repo's
+/// generated or archived files once, for sieve alone.
+pub fn files(root: &Path, limits: &Limits, filter: &Filter) -> Result<Walk, String> {
+    // one file, named on purpose: searched whatever its type or ignore rules
+    if root.is_file() {
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Walk {
+            files: name
+                .map(|rel| File {
+                    rel,
+                    abs: root.to_path_buf(),
+                })
+                .into_iter()
+                .collect(),
+            truncated: false,
+            skipped: BTreeMap::new(),
+        });
+    }
+    let mut overrides = OverrideBuilder::new(root);
+    for glob in &filter.exclude {
+        overrides
+            .add(&format!("!{}", glob.trim_start_matches('!')))
+            .map_err(|e| format!("bad --exclude glob {glob:?}: {e}"))?;
+    }
+    let overrides = overrides.build().map_err(|e| e.to_string())?;
     let walker = WalkBuilder::new(root)
         .hidden(true)
         .ignore(true)
@@ -100,10 +157,13 @@ pub fn files(root: &Path, limits: &Limits) -> Walk {
         .git_exclude(true)
         .parents(true)
         .require_git(false) // honour .gitignore even outside a git checkout
+        .add_custom_ignore_filename(".sieveignore")
+        .overrides(overrides)
         .follow_links(false)
         .max_filesize(Some(limits.max_file_bytes))
         .sort_by_file_name(|a, b| a.cmp(b))
         .build();
+    let mut skipped = BTreeMap::new();
     let mut found = walker
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
@@ -114,10 +174,23 @@ pub fn files(root: &Path, limits: &Limits) -> Walk {
                 rel: rel.to_string_lossy().replace('\\', "/"),
                 abs: e.path().to_path_buf(),
             })
+        })
+        .filter(|f| {
+            let admitted = filter.types.admits(&f.rel);
+            if !admitted && filter.types == Types::Default {
+                let kind = extension(&f.rel)
+                    .unwrap_or_else(|| f.rel.rsplit('/').next().unwrap_or("").to_string());
+                *skipped.entry(kind).or_insert(0) += 1;
+            }
+            admitted
         });
     let files: Vec<File> = found.by_ref().take(limits.max_files).collect();
     let truncated = found.next().is_some();
-    Walk { files, truncated }
+    Ok(Walk {
+        files,
+        truncated,
+        skipped,
+    })
 }
 
 /// The file's text, or `None` if it is unreadable, over `max_bytes`, binary

@@ -104,7 +104,7 @@ fn tests_rank_below_the_code_they_test() {
     assert_eq!(paths(&hits), ["lib/agent.ml", "test/test_limit.ml"]);
     // without the demotion the test would win
     let even = Params {
-        test_weight: 1.0,
+        secondary_weight: 1.0,
         ..Params::default()
     };
     assert_eq!(
@@ -127,7 +127,12 @@ fn nothing_matches_or_empty_query_gives_nothing() {
 #[test]
 fn top_and_lines_cap_output() {
     let docs: Vec<Doc> = (0..5)
-        .map(|i| doc(&format!("{i}.txt"), "needle\nneedle\nneedle\nhay"))
+        .map(|i| {
+            doc(
+                &format!("{i}.txt"),
+                "needle one\nneedle two\nneedle three\nhay",
+            )
+        })
         .collect();
     let hits = rank("needle", &docs, &Params::default(), 2, 2);
     assert_eq!(hits.len(), 2);

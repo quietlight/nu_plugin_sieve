@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use nu_plugin_sieve::{Options, search};
+use nu_plugin_sieve::{Options, render, search};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,13 +19,8 @@ fn main() {
     let start = Instant::now();
     match search(root.as_ref(), query, &opts) {
         Ok(found) => {
-            for h in &found.hits {
-                println!("{:6.2}  {}", h.score, h.path);
-                for l in &h.lines {
-                    println!("        {}: {}", l.number, l.text);
-                }
-            }
-            if let Some(note) = found.note(50) {
+            print!("{}", render(&found.hits));
+            if let Some(note) = found.note(50, None) {
                 eprintln!("{note}");
             }
             eprintln!("({} ms)", start.elapsed().as_millis());

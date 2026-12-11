@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 # ripgrep's directory walker: .gitignore/.ignore rules, hidden-file skipping.
 ignore = "0.4"
+# Counts files on every core: a search is mostly reading and tokenizing.
+rayon = "1"
 # The plugin protocol is locked to nu's minor version: these must match the
 # nu that loads the plugin (0.117.x here). Bump both after a nushell upgrade.
 nu-plugin = "0.117.0"

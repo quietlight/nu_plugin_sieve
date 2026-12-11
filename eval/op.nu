@@ -9,7 +9,7 @@
 #   sieve        BM25F
 #
 # and on output size: `rg -n -i` of all words (what an agent would read) vs
-# `sieve` with default -n 5 -l 3, as yaml.
+# `sieve` with default -n 5 -l 3, as the text it prints.
 #
 # Run: nu eval/op.nu   (needs rg on PATH and `plugin add` of nu_plugin_sieve)
 
@@ -69,9 +69,9 @@ let rows = ($QUESTIONS | each {|q|
     query: $q.query
     rg_count: (first-gold (rg-count $q.query) $q.gold)
     rg_distinct: (first-gold (rg-distinct $q.query) $q.gold)
-    sieve: (first-gold (sieve $q.query $ROOT -n 50 -l 0 | get path) $q.gold)
+    sieve: (first-gold (sieve $q.query $ROOT -n 50 -l 0 --table | get path) $q.gold)
     rg_chars: (rg-chars $q.query)
-    sieve_chars: (sieve $q.query $ROOT | to yaml | str length)
+    sieve_chars: (sieve $q.query $ROOT | str length)
   }
 })
 
